@@ -3,44 +3,9 @@ import re
 
 from django import forms
 from PIL import Image
-from .rustdesk_config import get_rustdesk_versions
 
 
-def get_version_choices():
-    """
-    动态获取 RustDesk 版本选项
-    从 GitHub Releases 自动获取，失败时使用后备列表
-    
-    Returns:
-        版本列表 [(version, display_name), ...]
-    """
-    try:
-        from .rustdesk_config import get_rustdesk_versions
-        versions = get_rustdesk_versions(limit=50)
-        
-        # 验证返回的版本列表是否有效
-        if versions and len(versions) > 0:
-            return versions
-        else:
-            raise ValueError("Empty version list returned")
-            
-    except Exception as e:
-        # 如果获取失败，使用后备版本列表
-        import logging
-        logger = logging.getLogger(__name__)
-        logger.warning(f"Failed to fetch RustDesk versions from GitHub: {e}")
-        logger.info("Using fallback version list")
-        
-        # 返回兜底版本列表
-        # Upstream rdgen supports 1.5.0 and newer only; the DRM job and the
-        # build-time config injection assume that baseline too.
-        return [
-            ('master', 'nightly (master - development build)'),
-            ('1.5.3', '1.5.3'),
-            ('1.5.1', '1.5.1'),
-            ('1.5.0', '1.5.0'),
-        ]
-
+from .versions import is_supported_version, latest_release_version, version_choices
 
 logger = logging.getLogger(__name__)
 
@@ -54,13 +19,39 @@ UNSAFE_NAME_CHARS = re.compile(r'[&\\|\'"$`\r\n]')
 # only ever forward a canonical #RRGGBB (blank means "stock RustDesk colour").
 HEX_COLOR_RE = re.compile(r'^#?[0-9A-Fa-f]{6}$')
 
+class VersionChoiceField(forms.ChoiceField):
+    """ChoiceField backed by the official RustDesk releases.
+
+    The choices are refreshed from GitHub, but validation accepts any release
+    tag of 1.5.0 or newer.  That keeps a submission valid when the lookup was
+    stale or unavailable while the page was open.
+    """
+
+    def valid_value(self, value):
+        return is_supported_version(value)
+
 class GenerateForm(forms.Form):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Choices are fetched (and cached) from the official releases so new
+        # versions show up without a code change. The default is the newest
+        # stable release, never a pre-release or master.
+        version_field = self.fields['version']
+        version_field.choices = version_choices()
+        version_field.initial = latest_release_version()
+
     sh_secret_field = forms.CharField(required=False)
     #Platform
     platform = forms.ChoiceField(choices=[('windows','Windows 64Bit'),('windows-x86','Windows 32Bit'),('linux','Linux'),('android','Android'),('macos','macOS')], initial='windows')
-
-    version = forms.ChoiceField(choices=get_version_choices, initial='1.5.3')
-    help_text="Version is automatically fetched from RustDesk GitHub Releases. 'master' is the development version (nightly build) with the latest features but may be less stable."
+    version = VersionChoiceField(
+        choices=[],
+        initial='',
+        help_text=(
+            "Versions come from the official RustDesk releases, and "
+            "pre-releases are marked. 'master' is the development version "
+            "(nightly build) with the latest features but may be less stable."
+        ),
+    )
     delayFix = forms.BooleanField(initial=True, required=False)
 
     #General
@@ -159,20 +150,23 @@ class GenerateForm(forms.Form):
     #Other
     removeWallpaper = forms.BooleanField(initial=True, required=False)
 
+    allowDrmCapture = forms.BooleanField(
+        label="Allow DRM screen capture (Linux/Wayland)",
+        initial=False,
+        required=False,
+        help_text=(
+            "RustDesk 1.5.4+ only. Forces allow-drm-capture=Y in the client, so "
+            "Wayland sessions skip the screen-sharing prompt and can capture "
+            "the login screen. Has no effect on builds without the DRM backend."
+        ),
+    )
+
     defaultManual = forms.CharField(widget=forms.Textarea, required=False)
     overrideManual = forms.CharField(widget=forms.Textarea, required=False)
 
     #custom added features
     xOffline = forms.BooleanField(initial=False, required=False)
     removeNewVersionNotif = forms.BooleanField(initial=False, required=False)
-
-    def __init__(self, *args, **kwargs):
-        """
-        初始化表单，动态设置版本选项
-        """
-        super().__init__(*args, **kwargs)
-        # 动态更新版本选项
-        self.fields['version'].choices = get_version_choices()
 
     def clean_iconfile(self):
         logger.info("checking icon")

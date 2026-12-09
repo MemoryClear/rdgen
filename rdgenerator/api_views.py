@@ -5,20 +5,11 @@ from django.http import JsonResponse
 from django.conf import settings as _settings
 from .forms import HEX_COLOR_RE
 from .views import generate_custom_client, get_full_url, _get_run_status, _UUID_RE
+from .versions import is_supported_version, latest_release_version
 
 
 # Field validation constraints (mirrored from GenerateForm)
 PLATFORM_CHOICES = ['windows', 'windows-x86', 'linux', 'android', 'macos']
-VERSION_CHOICES = ['master', '1.5.3', '1.5.1', '1.5.0']
-# The web form's version list is fetched dynamically from GitHub Releases, so a
-# hardcoded list here would reject tags the form happily offers (and would need
-# editing on every release). Accept `master` plus any X.Y.Z release tag instead.
-VERSION_RE = re.compile(r'^v?\d+\.\d+\.\d+$')
-
-
-def is_valid_version(value):
-    """`master` or a released tag like 1.5.3 / 1.4.9."""
-    return isinstance(value, str) and (value == 'master' or bool(VERSION_RE.match(value)))
 DIRECTION_CHOICES = ['incoming', 'outgoing', 'both']
 INSTALLATION_CHOICES = ['installationY', 'installationN']
 SETTINGS_CHOICES = ['settingsY', 'settingsN']
@@ -35,6 +26,7 @@ BOOL_FIELDS = [
     'enableKeyboard', 'enableClipboard', 'enableFileTransfer', 'enableAudio',
     'enableTCP', 'enableRemoteRestart', 'enableRecording', 'enableBlockingInput',
     'enableRemoteModi', 'removeWallpaper', 'enablePrinter', 'enableCamera', 'enableTerminal',
+    'allowDrmCapture',
 ]
 
 # Optional string fields (no validation needed, just accept as-is)
@@ -70,7 +62,6 @@ def validate_generate_params(data):
     # Choice fields
     choice_validations = {
         'platform': (PLATFORM_CHOICES, 'windows'),
-        'version': (VERSION_CHOICES, '1.5.3'),
         'direction': (DIRECTION_CHOICES, 'both'),
         'installation': (INSTALLATION_CHOICES, 'installationY'),
         'settings': (SETTINGS_CHOICES, 'settingsY'),
@@ -85,16 +76,21 @@ def validate_generate_params(data):
     }
     for field, (choices, default) in choice_validations.items():
         value = data.get(field, default)
-        if field == 'version':
-            if not is_valid_version(value):
-                errors[field] = "Invalid choice. Must be 'master' or a release tag like 1.5.0"
-            else:
-                cleaned[field] = value
-            continue
         if value not in choices:
             errors[field] = f'Invalid choice. Must be one of: {choices}'
         else:
             cleaned[field] = value
+
+    # Versions come from the official RustDesk releases.  Accept master or any
+    # release tag of 1.5.0 or newer; default to the newest stable release.
+    version = data.get('version') or latest_release_version()
+    if not is_supported_version(version):
+        errors['version'] = (
+            "Invalid version. Use 'master' or an official RustDesk release "
+            "tag of 1.5.0 or newer."
+        )
+    else:
+        cleaned['version'] = version
 
     # Boolean fields
     for field in BOOL_FIELDS:
@@ -220,7 +216,7 @@ def api_generate(request):
             data['platform'] = override_platform
 
     # Optional version override, mirroring the optional platform override.
-    # Any value must be 'master' or a release tag (see is_valid_version).
+    # Any value must be master or a release tag of 1.5.0 or newer.
     VERSION_OVERRIDE_KEYS = (
         'version', 'set_version', 'setVersion', 'version_override',
         'override_version', 'versionOverride', 'overrideVersion',
@@ -234,7 +230,7 @@ def api_generate(request):
             break
     if override_version is None:
         for key, value in request.GET.items():
-            if is_valid_version(value):
+            if is_supported_version(value):
                 override_version = value
                 break
     if override_version is None and isinstance(data, dict):
@@ -247,7 +243,7 @@ def api_generate(request):
         for key, value in data.items():
             if key == 'version':
                 continue
-            if not is_valid_version(value):
+            if not is_supported_version(value):
                 continue
             key_l = str(key).lower()
             if not ('version' in key_l or 'ver' in key_l or 'set' in key_l
@@ -257,11 +253,14 @@ def api_generate(request):
             break
 
     if override_version is not None:
-        if not is_valid_version(override_version):
+        if not is_supported_version(override_version):
             return JsonResponse({
                 "success": False,
                 "error": "Validation errors",
-                "details": {"version": "Invalid choice. Must be 'master' or a release tag like 1.5.0"}
+                "details": {"version": (
+                    "Invalid version. Use 'master' or an official RustDesk "
+                    "release tag of 1.5.0 or newer."
+                )}
             }, status=400)
         if isinstance(data, dict):
             data = dict(data)
