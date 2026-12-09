@@ -31,8 +31,14 @@ REQUEST_TIMEOUT = 5
 
 # Used only when GitHub cannot be reached and nothing has been cached yet.
 # Every tag here is still published, so these stay buildable.
+#
+# IMPORTANT: the second element is the "is pre-release" flag *as GitHub marks
+# it*. This list is what users see when the API is unreachable, so a wrong flag
+# silently shows a released version as "(pre-release)". 1.5.5 was published on
+# 2026-12-08 and is a stable release (prerelease=false on GitHub), so keep it
+# False; only add True for tags GitHub actually flags as pre-releases.
 FALLBACK_VERSIONS = [
-    ('1.5.5', True),
+    ('1.5.5', False),
     ('1.5.4', False),
     ('1.5.3', False),
     ('1.5.1', False),
@@ -101,6 +107,13 @@ def get_release_versions():
             raise ValueError('GitHub returned no usable release versions')
     except Exception as exc:
         logger.warning('Could not fetch RustDesk releases: %s', exc)
+        source = 'last successful lookup' if _last_good else 'hard-coded list'
+        logger.warning(
+            'Serving %s (%s) for the version picker; new releases will not '
+            'appear until api.github.com is reachable again',
+            source,
+            ', '.join(tag for tag, _ in (_last_good or FALLBACK_VERSIONS)),
+        )
         versions = list(_last_good or FALLBACK_VERSIONS)
         cache.set(CACHE_KEY, versions, FAILURE_CACHE_TIMEOUT)
         return versions
@@ -142,4 +155,4 @@ def latest_release_version():
         if not prerelease:
             return tag
     # Every known release is a pre-release; still better than no default.
-    return versions[0][0] if versions else '1.5.4'
+    return versions[0][0] if versions else FALLBACK_VERSIONS[0][0]
